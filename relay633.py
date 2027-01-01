@@ -3,6 +3,7 @@
 """i633 relay（GA runner 侧）：读 reqs633.json -> 顺序执行 -> 写 i633resp.json
 支持 GET/POST、自定义头、cookie jar、follow(可选)、保留响应头原文。"""
 import json
+import re
 import ssl
 import time
 import urllib.error
@@ -57,7 +58,7 @@ def jar_store(host, headers):
             d[n.strip()] = v.strip()
 
 
-def one(t):
+def one(t, state=None):
     url = t["url"]
     host = host_of(url)
     method = t.get("method", "GET").upper()
@@ -100,20 +101,52 @@ def one(t):
     except Exception as e:
         rec["error"] = "%s: %s" % (type(e).__name__, str(e)[:200])
         rec["sec"] = round(time.time() - t0, 2)
+        rec = _apply_extract(t, rec, state)
         return rec
     rec["sec"] = round(time.time() - t0, 2)
     rec["size"] = len(raw)
     rec["body"] = raw[:t.get("max_bytes", 4000)].decode("utf-8", "replace")
     rec["jar_after"] = json.dumps(JAR, ensure_ascii=False)[:1500]
+    rec = _apply_extract(t, rec, state)
     return rec
+
+
+def _apply_extract(t, rec, state):
+    """extract: {"var": "regex"} —— 从 body 用第一个捕获组写入 state，供后续 {{var}} 模板使用"""
+    if state is None:
+        return rec
+    for k, rx in (t.get("extract") or {}).items():
+        m = re.search(rx, rec.get("body") or "")
+        if m:
+            state[k] = m.group(1) if m.groups() else m.group(0)
+            rec["extracted"] = {k: state[k][:80]}
+        else:
+            rec["extract_miss"] = k
+    return rec
+
+
+def subst(obj, state):
+    if not state:
+        return obj
+    if isinstance(obj, str):
+        for k, v in state.items():
+            obj = obj.replace("{{%s}}" % k, v)
+        return obj
+    if isinstance(obj, dict):
+        return {k: subst(v, state) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [subst(v, state) for v in obj]
+    return obj
 
 
 def main():
     with open("reqs633.json") as f:
         spec = json.load(f)
     out = {"nonce": spec.get("nonce"), "ts": int(time.time()), "results": []}
+    state = {}
     for t in spec.get("tasks", []):
-        out["results"].append(one(t))
+        tt = subst(t, state)
+        out["results"].append(one(tt, state))
         time.sleep(float(t.get("sleep", 0.3)))
     with open("i633resp.json", "w") as f:
         json.dump(out, f, ensure_ascii=False)
