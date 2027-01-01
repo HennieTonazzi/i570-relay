@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """i628 relay（GA runner 侧）：读 reqs628.json -> 顺序执行 -> 写 i628resp.json
 支持 GET/POST/PUT/PATCH、自定义头、multipart（任意额外字段 + 单文件）、follow 可选、保留响应头原文。"""
+import base64
 import json
 import ssl
 import time
@@ -27,17 +28,23 @@ OPENER_F = urllib.request.build_opener(urllib.request.HTTPSHandler(context=CTX))
 def build_multipart(mp, boundary):
     out = []
     for k, v in (mp.get("fields") or []):
-        out.append("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (
-            boundary, k, v))
+        out.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (
+            boundary, k, v)).encode("utf-8", "surrogateescape"))
     f = mp.get("file")
     if f:
-        out.append(
+        if f.get("content_b64"):
+            fc = base64.b64decode(f["content_b64"])
+        else:
+            fc = f["content"].encode("utf-8", "surrogateescape")
+        out.append((
             "--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s\"\r\n"
-            "Content-Type: %s\r\n\r\n%s\r\n" % (
+            "Content-Type: %s\r\n\r\n" % (
                 boundary, f.get("field", "file"), f["filename"],
-                f.get("content_type", "application/octet-stream"), f["content"]))
-    out.append("--%s--\r\n" % boundary)
-    return "".join(out).encode("utf-8", "surrogateescape")
+                f.get("content_type", "application/octet-stream"))).encode("utf-8"))
+        out.append(fc)
+        out.append(b"\r\n")
+    out.append(("--%s--\r\n" % boundary).encode())
+    return b"".join(out)
 
 
 def one(t):
